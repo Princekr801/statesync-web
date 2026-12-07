@@ -7,6 +7,12 @@
 [![WebSockets](https://img.shields.io/badge/Sync-WebSocket%20%2B%20IndexedDB-3b82f6?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API)
 [![Offline First](https://img.shields.io/badge/Offline--First-Service%20Worker-ff5a36?style=flat-square)](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API)
 
+### Local App Links (after running `npm start`)
+- **Main App:** http://localhost:4173
+- **Live State Engine:** http://localhost:4173/#session
+- **Recovery Center:** http://localhost:4173/#recovery
+- **Second Device (Tablet B):** http://localhost:4173/?device=Tablet+B#session
+
 Most web apps only care about saved records. If your Wi-Fi drops mid-edit, your tab crashes, or you move from a laptop to a tablet, you lose where you were scrolled, what widget you had selected, your scratchpad math, and half-finished actions.
 
 **StateSync Web** captures your live operational state continuously so your session reconstructs itself across devices, browser restarts, offline periods, and crashes:
