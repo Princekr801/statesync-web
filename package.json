@@ -1,14 +1,16 @@
 {
   "name": "statesync-web",
   "version": "1.0.0",
-  "description": "StateSync Web (SNH-WD-01) - Websites That Resume Themselves: Cross-device operational state capture, real-time sync, offline queue, 3-way conflict resolution, and crash recovery.",
-  "main": "server.js",
+  "description": "StateSync Web (SNH-WD-01) - Websites That Resume Themselves: Cross-device operational state capture, real-time sync, offline queue, 3-way conflict resolution, JWT RBAC, and crash recovery.",
+  "main": "server/index.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "seed": "node scripts/seed.js",
+    "smoke": "node scripts/smoke-check.js",
     "test": "node tests/sync.test.js"
   },
-  "keywords": ["statesync", "offline-first", "crdt", "state-recovery", "cross-device"],
+  "keywords": ["statesync", "offline-first", "crdt", "state-recovery", "cross-device", "rbac"],
   "license": "MIT",
   "dependencies": {
     "express": "^4.21.2",

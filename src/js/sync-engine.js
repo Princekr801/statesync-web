@@ -1,6 +1,7 @@
 // StateSync Core Client Engine:
 // - Captures all 8 operational state dimensions continuously
 // - Persists locally in IndexedDB + localStorage (offline-first & crash-resilient)
+// - Authenticates with JWT + RBAC session tokens
 // - Syncs in real time over WebSocket + REST
 // - Queues offline deltas and performs 3-way conflict detection on reconnect
 window.StateSyncEngine = (() => {
@@ -63,6 +64,7 @@ window.StateSyncEngine = (() => {
 
   const engine = {
     device: detectDeviceIdentity(),
+    authToken: null,
     ws: null,
     wsConnected: false,
     manualOffline: false,
@@ -83,6 +85,12 @@ window.StateSyncEngine = (() => {
       return this.manualOffline || !this.networkOnline;
     },
 
+    authHeaders() {
+      const h = { 'Content-Type': 'application/json' };
+      if (this.authToken) h.Authorization = `Bearer ${this.authToken}`;
+      return h;
+    },
+
     on(fn) {
       this.listeners.add(fn);
       return () => this.listeners.delete(fn);
@@ -99,7 +107,6 @@ window.StateSyncEngine = (() => {
       this.registerServiceWorker();
       this.bindLifecycleEvents();
 
-      // Check for unclean previous shutdown / crash
       const hb = await IDB.get('sessionHeartbeat_' + this.device.id);
       const localSnap = await IDB.get('liveState_' + this.device.id);
       const outbox = await IDB.getOutbox();
@@ -116,12 +123,10 @@ window.StateSyncEngine = (() => {
         };
       }
 
-      // Restore baseRev from local storage if available
       if (localSnap && typeof localSnap.baseRev === 'number') {
         this.baseRev = localSnap.baseRev;
       }
 
-      // Fetch server bootstrap (or fallback to IndexedDB cache when offline)
       let bootstrapped = false;
       if (!this.isOffline()) {
         try {
@@ -132,6 +137,7 @@ window.StateSyncEngine = (() => {
             await IDB.set('dbCache', data);
             bootstrapped = true;
           }
+          await this.ensureAuthSession(this.appStore.db.operationalState?.permissions?.role);
         } catch {}
       }
 
@@ -142,11 +148,9 @@ window.StateSyncEngine = (() => {
         }
       }
 
-      // Mark session active in IndexedDB for crash detection
       await this.writeHeartbeat(false);
       this._heartbeatTimer = setInterval(() => this.writeHeartbeat(false), 2500);
 
-      // Periodic auto-snapshot if enabled
       this._autoSnapTimer = setInterval(() => {
         if (this.appStore?.db?.settings?.auto && !this.isOffline() && location.hash === '#session') {
           this.captureSnapshot('auto', 'Periodic auto-capture');
@@ -155,6 +159,54 @@ window.StateSyncEngine = (() => {
 
       if (!this.isOffline()) {
         this.connectWs();
+      }
+    },
+
+    async ensureAuthSession(role) {
+      if (this.isOffline()) return;
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deviceId: this.device.id,
+            deviceName: this.device.name,
+            role
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          this.authToken = data.token;
+        }
+      } catch {}
+    },
+
+    async switchRole(role) {
+      const op = this.appStore.db.operationalState;
+      const permsMap = {
+        Admin: { canEdit: true, canPublish: true, canResolveConflicts: true, canManageDevices: true },
+        Editor: { canEdit: true, canPublish: true, canResolveConflicts: true, canManageDevices: true },
+        Reviewer: { canEdit: true, canPublish: false, canResolveConflicts: true, canManageDevices: false },
+        Viewer: { canEdit: false, canPublish: false, canResolveConflicts: false, canManageDevices: false }
+      };
+      op.permissions = { role, ...(permsMap[role] || permsMap.Editor) };
+      await this.persistLocalOnly();
+      if (!this.isOffline()) {
+        try {
+          const res = await fetch('/api/auth/role', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              deviceId: this.device.id,
+              deviceName: this.device.name,
+              role
+            })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            this.authToken = data.token;
+          }
+        } catch {}
       }
     },
 
@@ -171,7 +223,6 @@ window.StateSyncEngine = (() => {
       db.settings = data.settings;
       db.serverInfo = data.serverInfo;
 
-      // If we crashed or had un-synced local outbox, keep local operationalState for recovery center; otherwise hydrate from server
       if (this.crashDetected && localSnap?.state) {
         db.operationalState = localSnap.state;
       } else if (this.outboxCount > 0 && localSnap?.state) {
@@ -212,8 +263,6 @@ window.StateSyncEngine = (() => {
         state.uiPosition.scrollX = window.scrollX;
         state.uiPosition.activeRoute = location.hash || '#home';
 
-        // Mark cleanExit = true ONLY when normal navigation? Actually, for "Close browsers / Switch tabs",
-        // sending beacon saves exact state on server so any other device or reopened tab resumes seamlessly!
         this.writeHeartbeat(true);
 
         if (!this.isOffline() && navigator.sendBeacon) {
@@ -284,7 +333,6 @@ window.StateSyncEngine = (() => {
           if (msg.payload.devices) {
             this.appStore.db.devices = msg.payload.devices;
           }
-          // Flush any queued offline outbox items automatically
           if (this.outboxCount > 0) {
             await this.flushOutbox();
           } else if (msg.payload.meta && msg.payload.meta.rev > this.baseRev && !this.crashDetected) {
@@ -388,7 +436,7 @@ window.StateSyncEngine = (() => {
       try {
         const res = await fetch('/api/state/sync', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.authHeaders(),
           body: JSON.stringify({
             state,
             baseRev: this.baseRev,
@@ -411,8 +459,7 @@ window.StateSyncEngine = (() => {
           this.emit('ack', data);
           return data;
         }
-      } catch (err) {
-        // Network dropped mid-request: queue to outbox
+      } catch {
         await IDB.addOutbox({
           baseRev: this.baseRev,
           deviceId: this.device.id,
@@ -458,7 +505,6 @@ window.StateSyncEngine = (() => {
       const outbox = await IDB.getOutbox();
       if (outbox.length === 0) {
         this.outboxCount = 0;
-        // Refresh from server in case another device made changes while we were offline
         try {
           const res = await fetch('/api/bootstrap', { cache: 'no-store' });
           if (res.ok) {
@@ -474,7 +520,7 @@ window.StateSyncEngine = (() => {
       try {
         const res = await fetch('/api/state/sync', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.authHeaders(),
           body: JSON.stringify({
             state: latest.state,
             baseRev: latest.baseRev,
@@ -518,7 +564,7 @@ window.StateSyncEngine = (() => {
       if (this.isOffline()) return null;
       const res = await fetch('/api/snapshots', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.authHeaders(),
         body: JSON.stringify({
           workspaceIdx: state.navigationState?.activeWorkspaceIdx || 0,
           type,
@@ -537,13 +583,13 @@ window.StateSyncEngine = (() => {
     async triggerSimulatedCrash() {
       const state = JSON.parse(JSON.stringify(this.appStore.db.operationalState));
       await this.persistLocalOnly();
-      await this.writeHeartbeat(false); // leave unclean exit flag!
+      await this.writeHeartbeat(false);
 
       if (!this.isOffline()) {
         try {
           await fetch('/api/crash', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.authHeaders(),
             body: JSON.stringify({
               state,
               deviceId: this.device.id,
@@ -563,7 +609,6 @@ window.StateSyncEngine = (() => {
         localState: state
       };
 
-      // Simulate volatile in-memory state loss until reconstructed
       return state;
     },
 
@@ -578,7 +623,7 @@ window.StateSyncEngine = (() => {
         try {
           await fetch('/api/recover', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.authHeaders(),
             body: JSON.stringify({
               type: 'Crash / Interruption',
               workspaceIdx: this.appStore.db.operationalState.navigationState?.activeWorkspaceIdx || 0,

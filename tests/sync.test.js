@@ -4,13 +4,12 @@ const path = require('path');
 const http = require('http');
 const { WebSocket } = require('ws');
 
-// Use isolated test DB path cleanup
 const dataFile = path.join(__dirname, '..', 'data', 'db.json');
 if (fs.existsSync(dataFile)) fs.unlinkSync(dataFile);
 
-const { server } = require('../server');
+const { server } = require('../server/index');
 
-function request(port, method, urlPath, body) {
+function request(port, method, urlPath, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
     const req = http.request({
@@ -18,7 +17,9 @@ function request(port, method, urlPath, body) {
       port,
       path: urlPath,
       method,
-      headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}
+      headers: data
+        ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers }
+        : headers
     }, res => {
       let raw = '';
       res.on('data', chunk => { raw += chunk; });
@@ -42,10 +43,15 @@ async function runTests() {
   console.log(`Test server listening on port ${port}`);
 
   try {
-    // 1. Health & Bootstrap
+    // 1. Health, Static HTML/CSS/JS & Bootstrap
     const health = await request(port, 'GET', '/api/health');
     assert.strictEqual(health.status, 200);
     assert.strictEqual(health.body.ok, true);
+
+    const htmlRes = await request(port, 'GET', '/');
+    assert.strictEqual(htmlRes.status, 200);
+    const cssRes = await request(port, 'GET', '/src/css/styles.css');
+    assert.strictEqual(cssRes.status, 200);
 
     const boot = await request(port, 'GET', '/api/bootstrap');
     assert.strictEqual(boot.status, 200);
@@ -53,7 +59,32 @@ async function runTests() {
     const baseRev = boot.body.meta.rev;
     const baseState = JSON.parse(JSON.stringify(boot.body.operationalState));
 
-    // 2. WebSocket Cross-Device Live Sync (Laptop A -> Tablet B)
+    // 2. JWT + RBAC Session Enforcement
+    const viewerAuth = await request(port, 'POST', '/api/auth/session', {
+      deviceId: 'dev-tablet-b',
+      deviceName: 'Tablet B',
+      role: 'Viewer'
+    });
+    assert.strictEqual(viewerAuth.status, 200);
+    assert.ok(viewerAuth.body.token);
+
+    const deniedSync = await request(port, 'POST', '/api/state/sync', {
+      state: baseState,
+      baseRev,
+      deviceId: 'dev-tablet-b',
+      deviceName: 'Tablet B'
+    }, { Authorization: `Bearer ${viewerAuth.body.token}` });
+    assert.strictEqual(deniedSync.status, 403);
+
+    const editorAuth = await request(port, 'POST', '/api/auth/session', {
+      deviceId: 'dev-laptop-a',
+      deviceName: 'Laptop A',
+      role: 'Editor'
+    });
+    assert.strictEqual(editorAuth.status, 200);
+    console.log('✓ JWT RBAC session authentication & permission enforcement passed');
+
+    // 3. WebSocket Cross-Device Live Sync (Laptop A -> Tablet B)
     const wsA = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     const wsB = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     await Promise.all([
@@ -82,7 +113,7 @@ async function runTests() {
       baseRev,
       deviceId: 'dev-laptop-a',
       deviceName: 'Laptop A'
-    });
+    }, { Authorization: `Bearer ${editorAuth.body.token}` });
     assert.strictEqual(syncRes.status, 200);
     assert.strictEqual(syncRes.body.status, 'synced');
     assert.strictEqual(syncRes.body.state.temporaryCalculations.result, '10000');
@@ -92,8 +123,7 @@ async function runTests() {
     assert.strictEqual(bUpdate.state.partiallyCompletedAction.currentStep, 3);
     console.log('✓ Cross-device WebSocket real-time state sync passed');
 
-    // 3. Offline Non-Conflicting Auto-Merge (3-way merge)
-    // Suppose Tablet B was offline at baseRev and changed ONLY selectedComponents.primary
+    // 4. Offline Non-Conflicting Auto-Merge (3-way merge)
     const tabletOfflineNonConflict = JSON.parse(JSON.stringify(baseState));
     tabletOfflineNonConflict.selectedComponents.primary = 'Pipeline table';
 
@@ -106,14 +136,13 @@ async function runTests() {
     assert.strictEqual(autoMergeRes.status, 200);
     assert.strictEqual(autoMergeRes.body.status, 'synced');
     assert.strictEqual(autoMergeRes.body.state.selectedComponents.primary, 'Pipeline table');
-    assert.strictEqual(autoMergeRes.body.state.workflowStage.name, 'Approval'); // preserved Laptop A's change!
+    assert.strictEqual(autoMergeRes.body.state.workflowStage.name, 'Approval');
     console.log('✓ 3-way auto-merge for non-overlapping offline edits passed');
 
-    // 4. Offline Conflicting Edits -> 409 Conflict Detection + Resolution
+    // 5. Offline Conflicting Edits -> 409 Conflict Detection + Resolution
     const revBeforeDivergence = autoMergeRes.body.rev;
     const sharedBase = JSON.parse(JSON.stringify(autoMergeRes.body.state));
 
-    // Online Tablet B edits draftText
     const tabletOnlineEdit = JSON.parse(JSON.stringify(sharedBase));
     tabletOnlineEdit.unsavedWork.draftText = 'Tablet B edited Q4 summary for APAC.';
     const onlineSync = await request(port, 'POST', '/api/state/sync', {
@@ -124,7 +153,6 @@ async function runTests() {
     });
     assert.strictEqual(onlineSync.status, 200);
 
-    // Offline Laptop A (still on revBeforeDivergence) also edits draftText
     const laptopOfflineEdit = JSON.parse(JSON.stringify(sharedBase));
     laptopOfflineEdit.unsavedWork.draftText = 'Laptop A edited Q4 summary for EMEA.';
     const conflictRes = await request(port, 'POST', '/api/state/sync', {
@@ -139,7 +167,6 @@ async function runTests() {
     assert.strictEqual(conflictRes.body.conflicts[0].key, 'unsavedWork.draftText');
     console.log('✓ 3-way conflict detection on concurrent offline edits passed');
 
-    // Resolve conflict
     const resolvedState = JSON.parse(JSON.stringify(sharedBase));
     resolvedState.unsavedWork.draftText = 'Merged Q4 summary for APAC & EMEA.';
     const resolvedRes = await request(port, 'POST', '/api/state/sync', {
@@ -153,7 +180,7 @@ async function runTests() {
     assert.strictEqual(resolvedRes.body.state.unsavedWork.draftText, 'Merged Q4 summary for APAC & EMEA.');
     console.log('✓ Conflict resolution & sync passed');
 
-    // 5. Crash Capture & Recovery Reconstruction
+    // 6. Crash Capture & Recovery Reconstruction
     const crashRes = await request(port, 'POST', '/api/crash', {
       state: resolvedState,
       deviceId: 'dev-laptop-a',
@@ -175,7 +202,7 @@ async function runTests() {
     assert.strictEqual(recoverRes.body.operationalState.unsavedWork.draftText, 'Merged Q4 summary for APAC & EMEA.');
     console.log('✓ Crash capture & cross-device recovery reconstruction passed');
 
-    // 6. Workspace CRUD
+    // 7. Workspace CRUD
     const wsCreate = await request(port, 'POST', '/api/workspaces', { n: 'Hackathon Demo', d: 'Live demo workspace', tag: 'Demo' });
     assert.strictEqual(wsCreate.status, 200);
     assert.strictEqual(wsCreate.body.workspaces[0].n, 'Hackathon Demo');
@@ -186,7 +213,7 @@ async function runTests() {
 
     wsA.close();
     wsB.close();
-    console.log('\nALL STATESYNC BACKEND & SYNC ENGINE TESTS PASSED!');
+    console.log('\nALL STATESYNC BACKEND, RBAC & SYNC ENGINE TESTS PASSED!');
   } finally {
     server.close();
     if (fs.existsSync(dataFile)) fs.unlinkSync(dataFile);

@@ -6,7 +6,7 @@ window.StateSyncIDB = (() => {
 
   function open() {
     if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
+    dbPromise = new Promise(resolve => {
       if (!('indexedDB' in window)) {
         resolve(null);
         return;

@@ -1,10 +1,12 @@
-const CACHE_NAME = 'statesync-shell-v1';
+const CACHE_NAME = 'statesync-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/js/idb.js',
-  '/js/sync-engine.js',
-  '/js/app.js'
+  '/src/css/styles.css',
+  '/src/js/idb.js',
+  '/src/js/sync-engine.js',
+  '/src/js/views.js',
+  '/src/js/app.js'
 ];
 
 self.addEventListener('install', event => {

@@ -3,23 +3,31 @@ const os = require('os');
 const path = require('path');
 const express = require('express');
 const { WebSocketServer } = require('ws');
-const { Store } = require('./src/store');
+const { Store } = require('./store');
+const { signToken, attachAuth, requirePermission, getPermissionsForRole } = require('./auth');
 
+const ROOT_DIR = path.join(__dirname, '..');
 const PORT = Number(process.env.PORT || 4173);
 const app = express();
 const store = new Store();
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.text({ type: 'text/plain', limit: '2mb' }));
+app.use(attachAuth);
 
-// Ensure sw.js is never stale
-app.get('/sw.js', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.setHeader('Service-Worker-Allowed', '/');
-  res.sendFile('sw.js', { root: path.join(__dirname, 'public') });
+// Root HTML and Service Worker
+app.get(['/', '/index.html'], (_req, res) => {
+  res.sendFile('index.html', { root: ROOT_DIR });
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
+app.get('/sw.js', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.sendFile('sw.js', { root: path.join(ROOT_DIR, 'src') });
+});
+
+// Serve modular frontend assets (CSS, JS, views)
+app.use('/src', express.static(path.join(ROOT_DIR, 'src')));
 
 function getLanUrls(port) {
   const urls = [`http://localhost:${port}`];
@@ -36,7 +44,7 @@ function getLanUrls(port) {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
-const wsClients = new Map(); // ws -> { deviceId, deviceName, platform }
+const wsClients = new Map();
 
 function broadcast(type, payload, excludeWs = null) {
   const msg = JSON.stringify({ type, payload, ts: Date.now() });
@@ -74,11 +82,7 @@ wss.on('connection', ws => {
 
   ws.on('message', raw => {
     let msg;
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(raw.toString()); } catch { return; }
 
     if (msg.type === 'hello') {
       const { deviceId, deviceName, platform } = msg.payload || {};
@@ -143,8 +147,29 @@ wss.on('connection', ws => {
   });
 });
 
-// REST API
-app.get('/api/health', (req, res) => {
+// Auth & RBAC endpoints
+app.post('/api/auth/session', (req, res) => {
+  const { deviceId = 'dev-laptop-a', deviceName = 'Laptop A', role } = req.body || {};
+  const activeRole = role || store.getFullState().operationalState?.permissions?.role || 'Editor';
+  const permissions = getPermissionsForRole(activeRole);
+  const token = signToken({ deviceId, deviceName, role: activeRole });
+  res.json({ ok: true, token, role: activeRole, permissions });
+});
+
+app.post('/api/auth/role', (req, res) => {
+  const { deviceId = 'dev-laptop-a', deviceName = 'Laptop A', role = 'Editor' } = req.body || {};
+  const permissions = getPermissionsForRole(role);
+  const db = store.getFullState();
+  db.operationalState.permissions = { role, ...permissions };
+  store.addActivity('Role updated', `${role} on ${deviceName}`);
+  store.save();
+  const token = signToken({ deviceId, deviceName, role });
+  broadcastDbSync();
+  res.json({ ok: true, token, role, permissions, operationalState: db.operationalState });
+});
+
+// Health & Bootstrap
+app.get('/api/health', (_req, res) => {
   const db = store.getFullState();
   res.json({
     ok: true,
@@ -155,7 +180,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.get('/api/bootstrap', (req, res) => {
+app.get('/api/bootstrap', (_req, res) => {
   const db = store.getFullState();
   res.json({
     ...db,
@@ -167,7 +192,8 @@ app.get('/api/bootstrap', (req, res) => {
   });
 });
 
-app.post('/api/state/sync', (req, res) => {
+// Operational State Sync & Conflict Resolution
+app.post('/api/state/sync', requirePermission('canEdit'), (req, res) => {
   const { state, baseRev, deviceId, deviceName, forceOverwrite } = req.body || {};
   if (!state) return res.status(400).json({ error: 'Missing state payload' });
   const result = store.reconcileOperationalState({
@@ -221,6 +247,7 @@ app.post('/api/state/beacon', (req, res) => {
   res.status(204).end();
 });
 
+// Crash & Recovery
 app.post('/api/crash', (req, res) => {
   const { state, deviceName, workspaceIdx = 0 } = req.body || {};
   if (state) {
@@ -265,8 +292,8 @@ app.post('/api/recover', (req, res) => {
   res.json({ ok: true, recovery: entry, operationalState: restoredState, meta: store.getFullState().meta });
 });
 
-// Workspaces
-app.post('/api/workspaces', (req, res) => {
+// Workspaces CRUD
+app.post('/api/workspaces', requirePermission('canEdit'), (req, res) => {
   const { n, d, tag = 'Custom' } = req.body || {};
   if (!n || !String(n).trim()) return res.status(400).json({ error: 'Workspace name required' });
   const db = store.getFullState();
@@ -290,7 +317,7 @@ app.post('/api/workspaces', (req, res) => {
   res.json({ ok: true, workspace: ws, workspaces: db.workspaces });
 });
 
-app.put('/api/workspaces/:idx', (req, res) => {
+app.put('/api/workspaces/:idx', requirePermission('canEdit'), (req, res) => {
   const idx = Number(req.params.idx);
   const db = store.getFullState();
   const ws = db.workspaces[idx];
@@ -326,7 +353,7 @@ app.put('/api/workspaces/:idx', (req, res) => {
   res.json({ ok: true, workspace: ws, workspaces: db.workspaces });
 });
 
-app.delete('/api/workspaces/:idx', (req, res) => {
+app.delete('/api/workspaces/:idx', requirePermission('canEdit'), (req, res) => {
   const idx = Number(req.params.idx);
   const db = store.getFullState();
   const removed = db.workspaces.splice(idx, 1);
@@ -339,10 +366,9 @@ app.delete('/api/workspaces/:idx', (req, res) => {
 });
 
 // Snapshots
-app.post('/api/snapshots', (req, res) => {
+app.post('/api/snapshots', requirePermission('canEdit'), (req, res) => {
   const { workspaceIdx = 0, type = 'manual', description, deviceName = 'Laptop A', state } = req.body || {};
   const snap = store.createSnapshot({ workspaceIdx, type, description, deviceName, stateOverride: state });
-  // Also record a version entry for manual milestones
   if (type === 'manual') {
     const db = store.getFullState();
     const nextNum = db.versions.length ? Number(db.versions[0].id.replace(/\D/g, '')) + 1 : 15;
@@ -387,7 +413,7 @@ app.post('/api/snapshots/:id/restore', (req, res) => {
   res.json({ ok: true, snapshot: snap, operationalState: state, meta: db.meta, recovery: entry });
 });
 
-app.delete('/api/snapshots/:id', (req, res) => {
+app.delete('/api/snapshots/:id', requirePermission('canEdit'), (req, res) => {
   const id = req.params.id;
   const db = store.getFullState();
   db.snapshots = db.snapshots.filter(s => String(s.id) !== String(id));
@@ -424,7 +450,7 @@ app.post('/api/devices/register', (req, res) => {
   res.json({ ok: true, device: dev, devices: store.getFullState().devices });
 });
 
-app.post('/api/devices/sync-all', (req, res) => {
+app.post('/api/devices/sync-all', (_req, res) => {
   const db = store.getFullState();
   db.devices.forEach(d => {
     if (d.status !== 'off') {
@@ -438,7 +464,7 @@ app.post('/api/devices/sync-all', (req, res) => {
   res.json({ ok: true, devices: db.devices });
 });
 
-app.delete('/api/devices/:id', (req, res) => {
+app.delete('/api/devices/:id', requirePermission('canManageDevices'), (req, res) => {
   const id = req.params.id;
   const db = store.getFullState();
   db.devices = db.devices.filter(d => d.id !== id);

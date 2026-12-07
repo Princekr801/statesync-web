@@ -1,8 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { getPermissionsForRole } = require('./auth');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, '..', 'data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
 function safeEvalCalc(expr) {
@@ -68,9 +71,7 @@ function createDefaultOperationalState() {
     },
     permissions: {
       role: 'Editor',
-      canEdit: true,
-      canPublish: true,
-      canResolveConflicts: true
+      ...getPermissionsForRole('Editor')
     },
     partiallyCompletedAction: {
       active: true,
@@ -342,6 +343,12 @@ class Store {
     this._persistSync();
   }
 
+  resetToSeed() {
+    this.db = createInitialDb();
+    this._persistSync();
+    return this.db;
+  }
+
   getFullState() {
     return this.db;
   }
@@ -356,10 +363,6 @@ class Store {
     if (this.db.activityLog.length > 40) this.db.activityLog.length = 40;
   }
 
-  /**
-   * 3-way merge and conflict detection across key operational state fields.
-   * Compares incomingState (offline/local client) vs currentState (server) relative to baseState (baseRev).
-   */
   reconcileOperationalState({ incomingState, baseRev, deviceId, deviceName, forceOverwrite = false }) {
     const currentState = this.db.operationalState;
     const currentRev = this.db.meta.rev;
@@ -368,7 +371,6 @@ class Store {
       incomingState.temporaryCalculations.result = safeEvalCalc(incomingState.temporaryCalculations.expression);
     }
 
-    // Fast path: client is up-to-date or force-resolving
     if (forceOverwrite || baseRev === undefined || baseRev >= currentRev) {
       const nextRev = currentRev + 1;
       const merged = this._mergeShape(currentState, incomingState);
@@ -376,11 +378,9 @@ class Store {
       return { status: 'synced', rev: nextRev, state: merged, meta: this.db.meta, conflicts: [] };
     }
 
-    // Look up base snapshot at baseRev
     const baseEntry = this.db.revisionLog.find(r => r.rev === baseRev);
     const baseState = baseEntry ? baseEntry.state : currentState;
 
-    // Field descriptors for 3-way diff across all 8 operational dimensions
     const fields = [
       { key: 'unsavedWork.draftText', label: 'Unsaved Draft Text', get: s => s?.unsavedWork?.draftText ?? '', set: (s, v) => { s.unsavedWork.draftText = v; } },
       { key: 'unsavedWork.dashboardTitle', label: 'Dashboard Title', get: s => s?.unsavedWork?.dashboardTitle ?? '', set: (s, v) => { s.unsavedWork.dashboardTitle = v; } },
@@ -388,7 +388,7 @@ class Store {
       { key: 'workflowStage.index', label: 'Workflow Stage', get: s => s?.workflowStage?.index ?? 0, set: (s, v) => { s.workflowStage.index = v; s.workflowStage.name = s.workflowStage.steps[v] || 'Draft'; } },
       { key: 'selectedComponents.primary', label: 'Selected Component', get: s => s?.selectedComponents?.primary ?? '', set: (s, v) => { s.selectedComponents.primary = v; } },
       { key: 'temporaryCalculations.expression', label: 'Temporary Calculation', get: s => s?.temporaryCalculations?.expression ?? '', set: (s, v) => { s.temporaryCalculations.expression = v; s.temporaryCalculations.result = safeEvalCalc(v); } },
-      { key: 'permissions.role', label: 'Permission Role', get: s => s?.permissions?.role ?? 'Editor', set: (s, v) => { s.permissions.role = v; s.permissions.canEdit = v !== 'Viewer'; s.permissions.canPublish = v === 'Editor' || v === 'Admin'; } },
+      { key: 'permissions.role', label: 'Permission Role', get: s => s?.permissions?.role ?? 'Editor', set: (s, v) => { s.permissions = { role: v, ...getPermissionsForRole(v) }; } },
       { key: 'partiallyCompletedAction.currentStep', label: 'Partially Completed Action Step', get: s => s?.partiallyCompletedAction?.currentStep ?? 1, set: (s, v) => { s.partiallyCompletedAction.currentStep = v; } }
     ];
 
@@ -419,7 +419,6 @@ class Store {
       }
     }
 
-    // Non-conflicting UI position & navigation follow latest incoming if changed
     if (incomingState.uiPosition) {
       merged.uiPosition = { ...merged.uiPosition, ...incomingState.uiPosition };
     }
@@ -481,8 +480,7 @@ class Store {
       next.workflowStage.name = next.workflowStage.steps[next.workflowStage.index] || next.workflowStage.name;
     }
     if (next.permissions) {
-      next.permissions.canEdit = next.permissions.role !== 'Viewer';
-      next.permissions.canPublish = next.permissions.role === 'Editor' || next.permissions.role === 'Admin';
+      next.permissions = { role: next.permissions.role || 'Editor', ...getPermissionsForRole(next.permissions.role || 'Editor') };
     }
     return next;
   }
@@ -576,4 +574,4 @@ class Store {
   }
 }
 
-module.exports = { Store, safeEvalCalc, hashState, createDefaultOperationalState };
+module.exports = { Store, safeEvalCalc, hashState, createDefaultOperationalState, createInitialDb };
