@@ -766,7 +766,7 @@
 
   window.addEventListener('hashchange', () => {
     const h = location.hash || '#home';
-    if (['#f', '#h', '#s'].includes(h)) {
+    if (['#f', '#h', '#s', '#track'].includes(h)) {
       const el = document.getElementById(h.slice(1));
       if (!A.className && el) return;
     }

@@ -79,6 +79,23 @@ npm run smoke   # Check all frontend assets & API endpoints return 200 OK
 
 ---
 
+## For Web Development Track
+
+- **Frontend technologies/frameworks:** HTML5 (`index.html`), CSS3 (`src/css/styles.css` with responsive Grid/Flexbox & custom properties), Modular Vanilla ES6 JavaScript (`src/js/idb.js`, `src/js/sync-engine.js`, `src/js/views.js`, `src/js/app.js`), Service Worker (`src/sw.js`)
+- **Backend technologies/frameworks:** Node.js v22, Express 4.x (`server/index.js`), WebSockets via `ws`, persistent state & 3-way merge engine (`server/store.js`), JWT + RBAC auth (`server/auth.js`)
+- **Database:** Server-side atomic JSON database (`data/db.json` with a 40-revision log for 3-way diffs) paired with client-side IndexedDB (`StateSyncDB` in `src/js/idb.js` with `kv` and `outbox` stores + `localStorage` fallback)
+- **APIs / third-party integrations:**
+  - REST endpoints: `/api/health`, `/api/bootstrap`, `/api/auth/session`, `/api/auth/role`, `/api/state/sync`, `/api/state/beacon`, `/api/crash`, `/api/recover`, `/api/workspaces`, `/api/snapshots`, `/api/versions/:id/restore`, `/api/devices/*`, `/api/settings`
+  - WebSocket `/ws` events (`hello`, `state:push`, `state:updated`, `state:conflict`, `devices:updated`, `db:updated`)
+  - Browser Web APIs (`IndexedDB`, `Service Worker Cache`, `navigator.sendBeacon`, `Clipboard API`) & Google Fonts (`Bricolage Grotesque`, `Inter`, `JetBrains Mono`)
+- **Authentication & authorization:** Stateless HMAC-SHA256 JWT session tokens (`server/auth.js`) with 4-role RBAC (`Admin`, `Editor`, `Reviewer`, `Viewer`) enforcing `canEdit`, `canPublish`, `canResolveConflicts`, and `canManageDevices` on UI controls and Express `requirePermission` middleware (`403` on unauthorized mutations)
+- **Hosting / deployment:** Containerized with `Dockerfile` (`node:22-alpine`, port `4173`, `HEALTHCHECK` on `/api/health`), Render cloud config (`render.yaml`), `.env.example`, plus automatic LAN IP discovery for multi-device testing
+- **Architecture:** Local-first event-driven client–server architecture — edits write immediately to IndexedDB (`StateSyncDB`), debounce-sync over HTTP/WebSocket when online or queue into the IndexedDB `outbox` when offline, reconcile via 3-way field-level diffing (`baseRev` vs `currentRev`) on reconnect (auto-merging non-overlapping edits or returning `409` for visual conflict resolution), and survive crashes/closes via `sendBeacon` and unclean-exit heartbeats
+- **Performance considerations:** Zero frontend build/bundler overhead, 180ms debounced sync pushes, 60ms batched atomic disk writes, Service Worker shell caching for instant offline reloads, WebSocket push instead of polling, and bounded revision/activity buffers
+- **Key libraries/frameworks:** `express` (`^4.21.2`), `ws` (`^8.18.1`), and Node.js built-ins (`crypto`, `http`, `fs`, `path`, `os`, `assert`)
+
+---
+
 ## Tech Stack & Layout
 
 - **Frontend:** Vanilla HTML5, CSS3, modular ES6 JavaScript, IndexedDB (`StateSyncDB`), Service Worker (`/sw.js`), `navigator.sendBeacon`

@@ -49,6 +49,7 @@ window.StateSyncViews = (() => {
             <a href="#f">Features</a>
             <a href="#h">How it works</a>
             <a href="#s">Security</a>
+            <a href="#track">Web Dev Track</a>
             <a class="btn pr sm" href="#dashboard">Launch app</a>
           </div>
         </div>
@@ -131,6 +132,24 @@ window.StateSyncViews = (() => {
               ['<1.2s', 'Measured reconstruction'],
               ['Offline', 'IndexedDB + Service Worker']
             ].map(x => `<div class="card stat"><b>${x[0]}</b><p class="mu" style="margin-top:6px">${x[1]}</p></div>`).join('')}
+          </div>
+        </section>
+
+        <section class="sec" id="track">
+          <span class="lb">For Web Development Track</span>
+          <h2>Web Development Track Architecture & Stack</h2>
+          <div class="g g3">
+            ${[
+              ['Frontend technologies/frameworks', 'HTML5, CSS3 (custom grid & glass UI), Modular ES6 JavaScript (idb.js, sync-engine.js, views.js, app.js), and Service Worker.'],
+              ['Backend technologies/frameworks', 'Node.js v22, Express 4.x REST server, WebSocket server (ws), 3-way state reconciler, and HMAC-SHA256 JWT + RBAC engine.'],
+              ['Database', 'Server-side atomic JSON store (data/db.json) with revision ring buffer + client-side IndexedDB (StateSyncDB) for offline outbox & heartbeats.'],
+              ['APIs / third-party integrations', 'REST (/api/state/sync, /api/state/beacon, /api/crash, /api/recover, /api/workspaces), WebSocket (/ws), Service Worker & Google Fonts.'],
+              ['Authentication & authorization', 'Stateless HMAC-SHA256 JWT session tokens with 4-role RBAC (Admin, Editor, Reviewer, Viewer) enforced on server middleware and UI.'],
+              ['Hosting / deployment', 'Docker container (node:22-alpine + healthcheck), Render cloud manifest (render.yaml), .env.example config, and LAN Wi-Fi device discovery.'],
+              ['Architecture', 'Local-first hybrid: IndexedDB + debounced HTTP/WS delta sync, 3-way field-level diffing, 409 conflict modal, and sendBeacon unload capture.'],
+              ['Performance considerations', 'Zero bundler overhead, 180ms debounced sync, 60ms batched disk flushes, Service Worker shell cache, and bounded revision/activity logs.'],
+              ['Key libraries/frameworks', 'express (^4.21.2), ws (^8.18.1), and Node.js built-ins (crypto, http, fs, os, assert) for JWTs, SHA-256 checksums, and integration tests.']
+            ].map(x => `<div class="card"><span class="tag">${x[0]}</span><p class="mu" style="margin-top:12px;font-size:13px">${x[1]}</p></div>`).join('')}
           </div>
         </section>
       </div>
