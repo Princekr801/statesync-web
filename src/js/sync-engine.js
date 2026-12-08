@@ -109,7 +109,7 @@ window.StateSyncEngine = (() => {
 
       const hb = await IDB.get('sessionHeartbeat_' + this.device.id);
       const localSnap = await IDB.get('liveState_' + this.device.id);
-      const outbox = await IDB.getOutbox();
+      const outbox = await IDB.getOutbox(this.device.id);
       this.outboxCount = outbox.length;
 
       if (hb && hb.active && !hb.cleanExit) {
@@ -418,7 +418,7 @@ window.StateSyncEngine = (() => {
           at: Date.now(),
           state: JSON.parse(JSON.stringify(state))
         });
-        const outbox = await IDB.getOutbox();
+        const outbox = await IDB.getOutbox(this.device.id);
         this.outboxCount = outbox.length;
         this.emit('captured', { offline: true, outboxCount: this.outboxCount, summary });
         return;
@@ -468,7 +468,7 @@ window.StateSyncEngine = (() => {
           at: Date.now(),
           state: JSON.parse(JSON.stringify(state))
         });
-        this.outboxCount = (await IDB.getOutbox()).length;
+        this.outboxCount = (await IDB.getOutbox(this.device.id)).length;
         this.emit('captured', { offline: true, outboxCount: this.outboxCount });
       }
     },
@@ -502,7 +502,7 @@ window.StateSyncEngine = (() => {
     },
 
     async flushOutbox() {
-      const outbox = await IDB.getOutbox();
+      const outbox = await IDB.getOutbox(this.device.id);
       if (outbox.length === 0) {
         this.outboxCount = 0;
         try {
@@ -535,7 +535,7 @@ window.StateSyncEngine = (() => {
           return data;
         }
         if (res.ok) {
-          await IDB.clearOutbox();
+          await IDB.clearOutbox(this.device.id);
           this.outboxCount = 0;
           this.baseRev = data.rev;
           this.appStore.db.meta = data.meta;
@@ -551,7 +551,7 @@ window.StateSyncEngine = (() => {
 
     async resolveConflict(resolvedState) {
       this.appStore.db.operationalState = resolvedState;
-      await IDB.clearOutbox();
+      await IDB.clearOutbox(this.device.id);
       this.outboxCount = 0;
       this.pendingConflict = null;
       const result = await this.pushStateNow(true);

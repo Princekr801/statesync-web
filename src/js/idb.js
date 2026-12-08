@@ -64,26 +64,49 @@ window.StateSyncIDB = (() => {
     });
   }
 
-  async function getOutbox() {
+  async function getOutbox(deviceId = null) {
     const db = await open();
     if (!db) {
-      try { return JSON.parse(localStorage.getItem('ss_outbox') || '[]'); } catch { return []; }
+      try {
+        const list = JSON.parse(localStorage.getItem('ss_outbox') || '[]');
+        return deviceId ? list.filter(x => x.deviceId === deviceId) : list;
+      } catch { return []; }
     }
     return new Promise(resolve => {
       const tx = db.transaction('outbox', 'readonly');
       const req = tx.objectStore('outbox').getAll();
-      req.onsuccess = () => resolve(req.result || []);
+      req.onsuccess = () => {
+        const all = req.result || [];
+        resolve(deviceId ? all.filter(x => x.deviceId === deviceId) : all);
+      };
       req.onerror = () => resolve([]);
     });
   }
 
-  async function clearOutbox() {
-    try { localStorage.removeItem('ss_outbox'); } catch {}
+  async function clearOutbox(deviceId = null) {
+    if (!deviceId) {
+      try { localStorage.removeItem('ss_outbox'); } catch {}
+    } else {
+      try {
+        const list = JSON.parse(localStorage.getItem('ss_outbox') || '[]').filter(x => x.deviceId !== deviceId);
+        localStorage.setItem('ss_outbox', JSON.stringify(list));
+      } catch {}
+    }
     const db = await open();
     if (!db) return;
     return new Promise(resolve => {
       const tx = db.transaction('outbox', 'readwrite');
-      tx.objectStore('outbox').clear();
+      const store = tx.objectStore('outbox');
+      if (!deviceId) {
+        store.clear();
+      } else {
+        const req = store.getAll();
+        req.onsuccess = () => {
+          for (const item of req.result || []) {
+            if (item.deviceId === deviceId) store.delete(item.id);
+          }
+        };
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

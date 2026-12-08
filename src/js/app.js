@@ -156,7 +156,7 @@
             <button class="btn sm" data-a="snap">Save snapshot</button>
           </div>
         </div>
-        <main>${V[h]()}</main>
+        <main ${preserveScroll ? 'style="animation:none"' : ''}>${V[h]()}</main>
       </div>
     `;
 
@@ -779,7 +779,9 @@
   E.on(ev => {
     if (ev === 'remoteState') {
       syncNavFromState();
-      toast(`Synced update from ${S.db.meta.lastDeviceName || 'remote device'}`);
+      if (S.db.meta.lastDeviceId !== E.device.id) {
+        toast(`Synced update from ${S.db.meta.lastDeviceName || 'remote device'}`);
+      }
       render(true);
     }
     if (ev === 'dbUpdated' || ev === 'devices' || ev === 'sync' || ev === 'network' || ev === 'ws' || ev === 'ack') {
